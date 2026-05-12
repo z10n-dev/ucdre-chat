@@ -6,7 +6,7 @@
 │                      ▝▜█████▛▘                     │ What's new              │
 │                        ▘▘ ▝▝                       │ Added agent view (Rese… │
 │       Sonnet 4.6 · Claude Pro ·                    │ Added `/goal` command:… │
-│       noelschaller23@gmail.com's Organization      │ Added `/scroll-speed` … │
+│        Organization      │ Added `/scroll-speed` … │
 │               ~/code/fhnw/ucdre/chat               │ /release-notes for more │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
