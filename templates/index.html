@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Klassenraum-Chat</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<!-- ══ LOGIN ════════════════════════════════════════════════ -->
+<div id="login-screen" {% if user %}class="hidden"{% endif %}>
+  <div class="card">
+    <h1>Klassenraum-Chat</h1>
+    <p>Gib deinen Namen ein, um beizutreten.</p>
+
+    <label for="name-in">Name</label>
+    <input id="name-in" type="text" placeholder="z. B. Anna Müller"
+           maxlength="30" autocomplete="off">
+    <div class="hint">
+      <span class="err" id="name-err"></span>
+      <span class="counter"><span id="name-ct">0</span>/30</span>
+    </div>
+
+    <button class="btn-primary" id="join-btn"
+            style="width:100%;margin-top:18px;" disabled>
+      Beitreten
+    </button>
+  </div>
+</div>
+
+<!-- ══ APP ══════════════════════════════════════════════════ -->
+<div id="app" {% if not user %}class="hidden"{% endif %}>
+
+  <div id="sidebar">
+    <div class="sb-top">
+      <div class="sb-top-row">
+        <h2>Chats</h2>
+        <span class="chip" id="user-chip">{{ user or '' }}</span>
+      </div>
+      <div id="sb-actions">
+        <button class="btn-primary" id="new-chat-btn"
+                style="width:100%;font-size:12px;padding:7px 12px;">
+          + Chat erstellen
+        </button>
+        <button class="btn-ghost" id="join-chat-btn"
+                style="width:100%;font-size:12px;padding:7px 12px;">
+          Chat beitreten
+        </button>
+      </div>
+    </div>
+
+    <div id="create-form">
+      <label for="title-in">Chatname</label>
+      <input id="title-in" type="text" placeholder="z. B. Mathematik"
+             maxlength="50" autocomplete="off">
+      <div class="hint">
+        <span class="err" id="title-err"></span>
+        <span class="counter"><span id="title-ct">0</span>/50</span>
+      </div>
+      <div class="row">
+        <button class="btn-primary" id="create-btn" style="flex:1;" disabled>Erstellen</button>
+        <button class="btn-ghost"   id="cancel-btn">Abbrechen</button>
+      </div>
+    </div>
+
+    <div id="join-form">
+      <label for="join-in">Chatname</label>
+      <input id="join-in" type="text" placeholder="z. B. Allgemein"
+             maxlength="50" autocomplete="off">
+      <div class="hint">
+        <span class="err" id="join-err"></span>
+      </div>
+      <div class="row">
+        <button class="btn-primary" id="do-join-btn" style="flex:1;" disabled>Beitreten</button>
+        <button class="btn-ghost"   id="cancel-join-btn">Abbrechen</button>
+      </div>
+    </div>
+
+    <div id="chat-list"></div>
+  </div>
+
+  <div id="chat-panel">
+    <div id="no-chat">Wähle einen Chat aus der Liste.</div>
+
+    <div id="active-view" class="hidden"
+         style="display:flex;flex-direction:column;flex:1;overflow:hidden;">
+      <div class="chat-header">
+        <div class="live-dot" title="Aktualisierung alle 3 s"></div>
+        <span id="chat-title-label"></span>
+      </div>
+
+      <div id="msg-list"></div>
+
+      <div class="input-bar">
+        <div class="input-wrap">
+          <textarea id="msg-input" rows="1"
+                    placeholder="Nachricht schreiben …"
+                    maxlength="500"></textarea>
+          <div class="hint" style="margin-top:3px;">
+            <span></span>
+            <span class="counter" id="msg-counter">
+              <span id="msg-ct">0</span>/500
+            </span>
+          </div>
+        </div>
+        <button class="btn-primary" id="send-btn"
+                style="padding:9px 14px;" disabled>Senden</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ── Initial state from Flask ──────────────────────────────────────
+let currentUser = {{ user | tojson }};
+let chats       = {{ chats | tojson }};   // [{id, title}, ...]
+const msgCache  = {};                      // chatId -> messages[]
+let knownMsgIds = new Set();
+let activeChatId = null;
+let pollTimer    = null;
+
+// ── Helpers ────────────────────────────────────────────────────────
+const $ = id => document.getElementById(id);
+
+function esc(s) {
+  return String(s)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function setError(errEl, inputEl, msg) {
+  if (msg) {
+    errEl.textContent = msg;
+    errEl.classList.add('show');
+    if (inputEl) inputEl.classList.add('has-error');
+  } else {
+    errEl.classList.remove('show');
+    if (inputEl) inputEl.classList.remove('has-error');
+  }
+}
+
+async function apiPost(url, data) {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(data),
+  });
+  return { ok: r.ok, status: r.status, data: await r.json() };
+}
+
+async function apiGet(url) {
+  const r = await fetch(url);
+  return { ok: r.ok, status: r.status, data: await r.json() };
+}
+
+// ── F1 — Nutzerbeitritt ───────────────────────────────────────────
+const nameIn  = $('name-in');
+const nameErr = $('name-err');
+const nameCt  = $('name-ct');
+const joinBtn = $('join-btn');
+
+nameIn.addEventListener('input', () => {
+  nameCt.textContent = nameIn.value.length;
+  joinBtn.disabled = nameIn.value.trim() === '';
+  setError(nameErr, nameIn, null);
+});
+
+nameIn.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !joinBtn.disabled) joinBtn.click();
+});
+
+joinBtn.addEventListener('click', async () => {
+  const name = nameIn.value.trim();
+  if (!name) return;
+  const res = await apiPost('/join', { name });
+  if (!res.ok) {
+    setError(nameErr, nameIn, res.data.error);
+    return;
+  }
+  currentUser = name;
+  $('login-screen').classList.add('hidden');
+  $('app').classList.remove('hidden');
+  $('user-chip').textContent = name;
+  renderChatList();
+});
+
+// ── F2 — Chaterstellung ───────────────────────────────────────────
+const newChatBtn  = $('new-chat-btn');
+const createForm  = $('create-form');
+const titleIn     = $('title-in');
+const titleErr    = $('title-err');
+const titleCt     = $('title-ct');
+const createBtn   = $('create-btn');
+const cancelBtn   = $('cancel-btn');
+
+newChatBtn.addEventListener('click', () => {
+  closeJoinForm();
+  $('sb-actions').classList.add('hidden');
+  createForm.classList.add('open');
+  titleIn.value = '';
+  titleCt.textContent = '0';
+  createBtn.disabled = true;
+  setError(titleErr, titleIn, null);
+  titleIn.focus();
+});
+
+cancelBtn.addEventListener('click', closeCreateForm);
+
+titleIn.addEventListener('input', () => {
+  titleCt.textContent = titleIn.value.length;
+  createBtn.disabled = titleIn.value.trim() === '';
+  setError(titleErr, titleIn, null);
+});
+
+titleIn.addEventListener('keydown', e => {
+  if (e.key === 'Enter'  && !createBtn.disabled) createBtn.click();
+  if (e.key === 'Escape') closeCreateForm();
+});
+
+createBtn.addEventListener('click', async () => {
+  const title = titleIn.value.trim();
+  if (!title) return;
+  const res = await apiPost('/chats', { title });
+  if (!res.ok) {
+    setError(titleErr, titleIn, res.data.error);
+    return;
+  }
+  chats.push({ id: res.data.id, title: res.data.title });
+  closeCreateForm();
+  renderChatList();
+  openChat(res.data.id);
+});
+
+function closeCreateForm() {
+  createForm.classList.remove('open');
+  $('sb-actions').classList.remove('hidden');
+}
+
+// ── F3 — Nachrichtenanzeige ───────────────────────────────────────
+function renderChatList() {
+  const list = $('chat-list');
+  if (chats.length === 0) {
+    list.innerHTML = '<div class="empty-list">Noch keine Chats.</div>';
+    return;
+  }
+  list.innerHTML = '';
+  chats.forEach(chat => {
+    const msgs = msgCache[chat.id] || [];
+    const last = msgs[msgs.length - 1];
+    const el   = document.createElement('div');
+    el.className = 'chat-entry' + (chat.id === activeChatId ? ' active' : '');
+    el.innerHTML = `
+      <div class="chat-entry-name">${esc(chat.title)}</div>
+      <div class="chat-entry-sub">${
+        last ? esc(last.sender) + ' · ' + last.time : 'Noch keine Nachrichten'
+      }</div>`;
+    el.addEventListener('click', () => openChat(chat.id));
+    list.appendChild(el);
+  });
+}
+
+async function openChat(id) {
+  activeChatId = id;
+  const chat = chats.find(c => c.id === id);
+
+  $('no-chat').classList.add('hidden');
+  const view = $('active-view');
+  view.classList.remove('hidden');
+  view.style.display = 'flex';
+  $('chat-title-label').textContent = chat.title;
+
+  const res = await apiGet(`/chats/${id}/messages`);
+  if (res.ok) {
+    msgCache[id] = res.data.messages;
+    knownMsgIds  = new Set(res.data.messages.map(m => m.id));
+    renderMessages(res.data.messages);
+  }
+
+  renderChatList();
+  $('msg-input').focus();
+
+  clearInterval(pollTimer);
+  pollTimer = setInterval(() => poll(id), 3000);
+}
+
+function renderMessages(messages) {
+  const list = $('msg-list');
+  if (messages.length === 0) {
+    list.innerHTML =
+      '<div class="empty-chat">Noch keine Nachrichten.<br>Schreibe die erste Nachricht.</div>';
+    return;
+  }
+  list.innerHTML = '';
+  messages.forEach(m => appendMsg(m, false));
+  scrollBottom();
+}
+
+function appendMsg(msg, scroll = true) {
+  const list = $('msg-list');
+  const empty = list.querySelector('.empty-chat');
+  if (empty) empty.remove();
+
+  const isOwn = msg.sender.toLowerCase() === (currentUser || '').toLowerCase();
+  const div   = document.createElement('div');
+  div.className = 'msg ' + (isOwn ? 'own' : 'other');
+  div.innerHTML = `
+    <div class="msg-meta">${isOwn ? msg.time : esc(msg.sender) + ' · ' + msg.time}</div>
+    <div class="msg-bubble">${esc(msg.text)}</div>`;
+  list.appendChild(div);
+  if (scroll) scrollBottom();
+}
+
+function scrollBottom() {
+  const list = $('msg-list');
+  list.scrollTop = list.scrollHeight;
+}
+
+// R009 — Polling every 3 s
+async function poll(chatId) {
+  if (activeChatId !== chatId) return;
+  const res = await apiGet(`/chats/${chatId}/messages`);
+  if (!res.ok) return;
+  const newMsgs = res.data.messages.filter(m => !knownMsgIds.has(m.id));
+  if (!newMsgs.length) return;
+  newMsgs.forEach(m => {
+    appendMsg(m);
+    knownMsgIds.add(m.id);
+  });
+  msgCache[chatId] = res.data.messages;
+  renderChatList();
+}
+
+// ── F4 — Nachrichtenversand ───────────────────────────────────────
+const msgInput   = $('msg-input');
+const msgCt      = $('msg-ct');
+const msgCounter = $('msg-counter');
+const sendBtn    = $('send-btn');
+
+msgInput.addEventListener('input', () => {
+  const len = msgInput.value.length;
+  msgCt.textContent = len;
+  msgCounter.classList.toggle('warn', len > 400);
+  sendBtn.disabled = msgInput.value.trim() === '';
+  msgInput.style.height = 'auto';
+  msgInput.style.height = Math.min(msgInput.scrollHeight, 120) + 'px';
+});
+
+msgInput.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !sendBtn.disabled) {
+    e.preventDefault();
+    send();
+  }
+});
+
+sendBtn.addEventListener('click', send);
+
+async function send() {
+  const text = msgInput.value.trim();
+  if (!text || !activeChatId) return;
+
+  // Optimistic UI: disable button and clear field immediately
+  const draft = msgInput.value;
+  msgInput.value = '';
+  msgInput.style.height = 'auto';
+  msgCt.textContent = '0';
+  sendBtn.disabled = true;
+
+  const res = await apiPost(`/chats/${activeChatId}/messages`, { text });
+  if (!res.ok) {
+    // R019 — restore input on failure
+    msgInput.value = draft;
+    msgCt.textContent = draft.length;
+    sendBtn.disabled = false;
+    return;
+  }
+
+  const msg = res.data;
+  if (!knownMsgIds.has(msg.id)) {
+    knownMsgIds.add(msg.id);
+    if (msgCache[activeChatId]) msgCache[activeChatId].push(msg);
+    appendMsg(msg);
+    renderChatList();
+  }
+}
+
+// ── F5 — Chat-Beitritt via Name ───────────────────────────────────
+const joinChatBtn   = $('join-chat-btn');
+const joinForm      = $('join-form');
+const joinIn        = $('join-in');
+const joinErr       = $('join-err');
+const doJoinBtn     = $('do-join-btn');
+const cancelJoinBtn = $('cancel-join-btn');
+
+joinChatBtn.addEventListener('click', () => {
+  closeCreateForm();
+  $('sb-actions').classList.add('hidden');
+  joinForm.classList.add('open');
+  joinIn.value = '';
+  doJoinBtn.disabled = true;
+  setError(joinErr, joinIn, null);
+  joinIn.focus();
+});
+
+cancelJoinBtn.addEventListener('click', closeJoinForm);
+
+joinIn.addEventListener('input', () => {
+  doJoinBtn.disabled = joinIn.value.trim() === '';
+  setError(joinErr, joinIn, null);
+});
+
+joinIn.addEventListener('keydown', e => {
+  if (e.key === 'Enter'  && !doJoinBtn.disabled) doJoinBtn.click();
+  if (e.key === 'Escape') closeJoinForm();
+});
+
+doJoinBtn.addEventListener('click', async () => {
+  const name = joinIn.value.trim();
+  if (!name) return;
+  const res = await apiGet(`/find-chat?name=${encodeURIComponent(name)}`);
+  if (!res.ok) {
+    setError(joinErr, joinIn, res.data.error);  // R022 + R024
+    return;
+  }
+  // Add to local list if not already present
+  if (!chats.find(c => c.id === res.data.id)) {
+    chats.push({ id: res.data.id, title: res.data.title });
+  }
+  closeJoinForm();
+  openChat(res.data.id);
+});
+
+function closeJoinForm() {
+  joinForm.classList.remove('open');
+  $('sb-actions').classList.remove('hidden');
+}
+
+// ── Init ──────────────────────────────────────────────────────────
+if (currentUser) renderChatList();
+</script>
+</body>
+</html>
